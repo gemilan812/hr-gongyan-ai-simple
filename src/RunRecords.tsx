@@ -35,6 +35,8 @@ const labels: Record<string, string> = {
   'library-edit': '编辑参考资料信息',
   'library-delete': '删除参考资料',
   snapshot: '手动保存项目快照',
+  'workspace-create': '初始化新项目',
+  'workspace-restore': '恢复项目',
 }
 
 function label(entry: RecordItem) {

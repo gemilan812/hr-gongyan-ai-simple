@@ -6,8 +6,20 @@ export class RequestError extends Error {
   }
 }
 
+let workspaceToken = ''
+
+export function setWorkspaceToken(value: string) {
+  workspaceToken = value
+}
+
+export function workspaceLink(path: string) {
+  return workspaceToken ? path + (path.includes('?') ? '&' : '?') + new URLSearchParams({ workspaceToken }) : path
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init)
+  const headers = new Headers(init?.headers)
+  if (workspaceToken) headers.set('X-Workspace-Token', workspaceToken)
+  const response = await fetch(path, { ...init, headers })
   const data = await response.json()
   if (!response.ok) throw new RequestError(data.error || '请求未完成，请重试。', data.replacement)
   return data

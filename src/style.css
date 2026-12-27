@@ -96,6 +96,12 @@ progress::-webkit-progress-value { background: #8faad8; }
 .template-all { display: grid; gap: 8px; margin: 15px 0 10px; }
 .run-controls, .run-controls label { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .run-controls select { padding: 6px; border: 1px solid var(--border); border-radius: 5px; color: inherit; font: inherit; }
+.workspace-record-section { display: grid; gap: 8px; border-top: 1px solid var(--border); margin-top: 14px; padding-top: 14px; }
+.workspace-record-section h3 { font-size: 14px; }
+.workspace-record-section input { min-width: 0; padding: 7px; font: inherit; border: 1px solid var(--border); border-radius: 5px; }
+.workspace-record-section select { min-width: 0; max-width: min(360px, 70vw); }
+.workspace-record-path { overflow-wrap: anywhere; }
+.top-status .workspace-name { max-width: 170px; overflow-wrap: anywhere; }
 .run-list { max-height: 52vh; overflow-y: auto; margin-top: 10px; }
 .run-list > div { display: grid; gap: 6px 12px; grid-template-columns: auto minmax(0, 1fr); padding: 9px 0; border-bottom: 1px solid var(--border); }
 .run-list time, .run-list small { color: var(--muted); }

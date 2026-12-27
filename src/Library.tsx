@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDownToLine, BookOpen, FileText, Image, LoaderCircle, Plus, Search, Trash2, UploadCloud } from 'lucide-react'
-import { date, json, request } from './api.ts'
+import { date, json, request, workspaceLink } from './api.ts'
 import { AutoTextarea, Dialog, StatusNotice, type Notice } from './ui.tsx'
 import { topics } from './schema.ts'
 
@@ -14,7 +14,7 @@ type Details = LibraryDoc & { manualText: string; excerpts: Excerpt[] }
 const fileTypes = '.xlsx,.docx,.pdf,.pptx,.png,.jpg,.jpeg,.webp,.heic,.heif,.tiff,.tif,.txt,.md,.csv'
 const endpoint = '/api/library'
 const documentURL = (id: string) => endpoint + '/' + id
-export const referenceURL = (id: string) => documentURL(id) + '/file'
+export const referenceURL = (id: string) => workspaceLink(documentURL(id) + '/file')
 const size = (amount: number) => amount >= 1048576 ? (amount / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.ceil(amount / 1024)) + ' KB'
 const topicName = (id: string) => topics.find(topic => topic.id === id)?.name || '通用资料'
 
@@ -54,12 +54,12 @@ function LibraryEditor({ detail, close, updated }: { detail: Details; close: () 
       <input ref={replacement} hidden type="file" accept={fileTypes} onChange={e => {
         const file = e.target.files?.[0]
         e.target.value = ''
-        if (file) void perform('正在提取新文件', () => request(referenceURL(detail.id) + '?' + new URLSearchParams({
+        if (file) void perform('正在提取新文件', () => request(documentURL(detail.id) + '/file?' + new URLSearchParams({
           revision: String(detail.revision), file: file.name,
         }), { method: 'POST', body: file }), '资料文件已替换。')
       }}/>
     </div>
-    {detail.preview && <img className="reference-image" src={documentURL(detail.id) + '/preview?rev=' + detail.revision} alt={detail.title}/>}
+    {detail.preview && <img className="reference-image" src={workspaceLink(documentURL(detail.id) + '/preview?rev=' + detail.revision)} alt={detail.title}/>}
     <form className="reference-form" onSubmit={e => {
       e.preventDefault()
       void perform('正在保存资料', () => request(documentURL(detail.id), json({
@@ -97,12 +97,15 @@ function LibraryEditor({ detail, close, updated }: { detail: Details; close: () 
   </Dialog>
 }
 
-export function Library({ documents, update }: { documents: LibraryDoc[]; update: (items: LibraryDoc[]) => void }) {
+export function Library({ documents, update, flags }: {
+  documents: LibraryDoc[]; update: (items: LibraryDoc[]) => void; flags: (dirty: boolean, busy: boolean) => void
+}) {
   const [query, setQuery] = useState('')
   const [topic, setTopic] = useState('')
   const [searchResults, setSearchResults] = useState<LibraryDoc[]>([])
   const [notice, setNotice] = useState<Notice>()
   const [busy, setBusy] = useState('')
+  useEffect(() => { flags(false, Boolean(busy)) }, [flags, busy])
   const [detail, setDetail] = useState<Details>()
   const [dragging, setDragging] = useState(false)
   const input = useRef<HTMLInputElement>(null)

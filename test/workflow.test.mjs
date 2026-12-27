@@ -544,3 +544,63 @@ test('separate starts record initialization and preserve saves and snapshots wit
   assert.doesNotMatch(JSON.stringify(history), /credential-placeholder-for-test|本次人工编辑/)
   assert.equal((await fetch(second.base + '/api/runs?run=../project.json')).status, 404)
 })
+
+test('initialize and restore separate workspaces with recent history, original files and library', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'gongyan-project-records-'))
+  const servers = []
+  const open = async () => {
+    const server = makeServer({ directory })
+    servers.push(server)
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    return { server, base: 'http://127.0.0.1:' + server.address().port }
+  }
+  t.after(async () => {
+    for (const server of servers) if (server.listening) await new Promise(resolve => server.close(resolve))
+    await rm(directory, { recursive: true, force: true })
+  })
+  let { server, base } = await open()
+  const get = async path => (await fetch(base + path)).json()
+  const post = (path, token, body) => fetch(base + path, { method: 'POST', headers: { 'X-Workspace-Token': token }, body })
+  const state = await get('/api/state')
+  const initialToken = state.workspaceToken
+  const bytes = await fillWholeWord()
+  const upload = await post('/api/group/0/upload?revision=0&file=gas.docx', initialToken, bytes)
+  assert.equal(upload.status, 200)
+  const original = (await upload.json()).uploads[0].id
+  const doc = await post('/api/library?file=proof.txt', initialToken, '本组参考资料')
+  assert.equal(doc.status, 201)
+  const reference = (await doc.json()).id
+
+  const created = await post('/api/workspaces/initialize', initialToken, JSON.stringify({ name: '第二场研讨' }))
+  assert.equal(created.status, 201)
+  const clean = await created.json()
+  assert.equal(clean.workspace.name, '第二场研讨')
+  assert.match(clean.workspace.path, /^data\/runs\/projects\//)
+  assert.equal(clean.groups[0].uploads.length, 0)
+  assert.equal(clean.library.length, 0)
+  assert.equal((await fetch(base + '/api/group/0/original/' + original)).status, 404)
+  const oldTab = await post('/api/group/0/save', initialToken, JSON.stringify({ revision: 0, canvas: {}, result: { aim: '不能串档' } }))
+  assert.equal(oldTab.status, 409)
+  const newTab = await post('/api/group/0/save', clean.workspaceToken, JSON.stringify({ revision: 0, canvas: {}, result: { aim: '新一场内容' } }))
+  assert.equal(newTab.status, 200)
+
+  const invalid = await post('/api/workspaces/restore', clean.workspaceToken, JSON.stringify({ id: '../' }))
+  assert.equal(invalid.status, 404)
+  const restored = await post('/api/workspaces/restore', clean.workspaceToken, JSON.stringify({ id: state.workspace.id }))
+  assert.equal(restored.status, 200)
+  const reopened = await restored.json()
+  assert.equal(reopened.groups[0].uploads[0].id, original)
+  assert.equal(reopened.library[0].id, reference)
+  assert.deepEqual(Buffer.from(await (await fetch(base + '/api/group/0/original/' + original)).arrayBuffer()), bytes)
+  assert.equal(await (await fetch(base + '/api/library/' + reference + '/file')).text(), '本组参考资料')
+  assert.deepEqual((await get('/api/workspaces')).recent, [state.workspace.id, clean.workspace.id])
+  assert.equal((await post('/api/group/0/save', initialToken, JSON.stringify({ revision: 1, canvas: {}, result: {} }))).status, 409)
+
+  const again = await (await post('/api/workspaces/restore', reopened.workspaceToken, JSON.stringify({ id: clean.workspace.id }))).json()
+  assert.equal(again.groups[0].result.aim, '新一场内容')
+  await new Promise(resolve => server.close(resolve))
+  ;({ server, base } = await open())
+  assert.equal((await get('/api/state')).workspace.id, clean.workspace.id)
+  assert.deepEqual((await get('/api/workspaces')).recent, [clean.workspace.id, state.workspace.id])
+})

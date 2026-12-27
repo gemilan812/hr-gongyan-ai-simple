@@ -59,11 +59,11 @@ export function createRunRecords(dataDirectory) {
         catch { return [] }
       })
     },
-    snapshot(groups) {
+    snapshot(groups, workspace) {
       const savedAt = new Date().toISOString()
       const file = 'snapshot-' + savedAt.replace(/[:.]/g, '-') + '_' + randomUUID() + '.json'
-      writeProjectFile(join(folder, file), { savedAt, groups })
-      return { savedAt, file, recorded: this.note('snapshot', { file }) }
+      writeProjectFile(join(folder, file), { savedAt, workspace, groups })
+      return { savedAt, file, recorded: this.note('snapshot', { file, workspace }) }
     },
   }
 }

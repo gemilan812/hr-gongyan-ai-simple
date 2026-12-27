@@ -6,9 +6,10 @@ import {
   reportFields, reportSchema, speechTab, topicFor, topics,
   type Change, type Group, type Speech, type Layouts, type Table, type TableLayout, type Topic, type Values,
 } from './schema.ts'
-import { date, json, request, RequestError } from './api.ts'
+import { date, json, request, RequestError, setWorkspaceToken, workspaceLink } from './api.ts'
 import { AutoTextarea, Dialog, Highlight, StatusNotice, type Notice } from './ui.tsx'
 import { RunRecords } from './RunRecords.tsx'
+import { WorkspaceRecords, type Workspace } from './WorkspaceRecords.tsx'
 import { Library, referenceURL, type LibraryDoc } from './Library.tsx'
 import { isDiscussionCell } from './inline-speeches.ts'
 import { matrices, matrixFields } from './matrices.ts'
@@ -16,7 +17,7 @@ import { annualRows, metricNames, reportText } from './annual-targets.ts'
 import { MatrixEditor, SpeechDetail, SpeechList, SpeechRecords } from './WorkshopTools.tsx'
 import './style.css'
 
-type State = { groups: Group[]; configured: boolean; model: string; library: LibraryDoc[] }
+type State = { groups: Group[]; configured: boolean; model: string; library: LibraryDoc[]; workspace: Workspace; workspaceToken: string }
 type Destination = number | 'summary' | 'library'
 type Stage = 'materials' | 'analysis' | 'review'
 const stages = [
@@ -404,7 +405,7 @@ function Desk({ topic, group, item, configured, documents, setItem, flags, selec
   const selectedCanvas = current.find(c => c.tab === activeCanvas)
   const selectedMatrix = matrices.find(matrix => matrix.name === activeCanvas)
   const openEditor = selectedCanvas || selectedMatrix
-  const originalURL = (id: string) => '/api/group/' + group + '/original/' + id
+  const originalURL = (id: string) => workspaceLink('/api/group/' + group + '/original/' + id)
   const uploadRecord = activeCanvas ? item.inputs[activeCanvas] : undefined
   const fieldSpeeches = new Map<string, Speech[]>()
   for (const speech of item.speeches) {
@@ -600,7 +601,7 @@ function Desk({ topic, group, item, configured, documents, setItem, flags, selec
             {Object.keys(showSubmitted ? last?.highlights || {} : highlights).length > 0 &&
               <button className="button" aria-pressed={showDiff} onClick={() => setShowDiff(!showDiff)}>{showDiff ? '查看汇报版' : '显示黄色改动'}</button>}
             {last && <button className="button" onClick={() => setLastSubmitted(!lastSubmitted)}>{lastSubmitted ? '查看当前草稿' : '查看已提交版'}</button>}
-            {last && <a className="button" href={'/api/pptx?group=' + group + (showDiff && showSubmitted ? '&changes=1' : '')}><ArrowDownToLine size={16}/>{showDiff && showSubmitted ? '下载标注版 PPT' : '下载已提交 PPT'}</a>}
+            {last && <a className="button" href={workspaceLink('/api/pptx?group=' + group + (showDiff && showSubmitted ? '&changes=1' : ''))}><ArrowDownToLine size={16}/>{showDiff && showSubmitted ? '下载标注版 PPT' : '下载已提交 PPT'}</a>}
             <button className="button primary" disabled={Boolean(busy) || !coreReady(topic, result) || Boolean(last && !item.changedSinceSubmit && !dirty)} onClick={() => setSubmitDialog(true)}><Check size={17}/>{last ? '提交更新' : '确认并提交'}</button>
           </div>
         </div>
@@ -637,7 +638,7 @@ function Summary({ state, select }: { state: State; select: (group: number) => v
     <section className="panel summary-panel">
       <div className="panel-heading">
         <div><h2>各组提交情况</h2><p>汇总 PPT 按汇报顺序编排，每组一页。</p></div>
-        {count > 0 && <a className="button primary" href="/api/pptx"><Presentation size={18}/>下载汇总 PPT</a>}
+        {count > 0 && <a className="button primary" href={workspaceLink('/api/pptx')}><Presentation size={18}/>下载汇总 PPT</a>}
       </div>
       <div className="table-scroll">
         <table className="summary-table">
@@ -648,7 +649,7 @@ function Summary({ state, select }: { state: State; select: (group: number) => v
             <td>{item.submission ? date(item.submission.at) : '—'}</td>
             <td><div className="summary-actions">
               <button className="plain-link" onClick={() => select(i)}>打开<ArrowRight size={14}/></button>
-              {item.submission && <a className="plain-link" href={'/api/pptx?group=' + i}>PPT<ArrowDownToLine size={14}/></a>}
+              {item.submission && <a className="plain-link" href={workspaceLink('/api/pptx?group=' + i)}>PPT<ArrowDownToLine size={14}/></a>}
             </div></td>
           </tr>)}</tbody>
         </table>
@@ -661,6 +662,7 @@ function Summary({ state, select }: { state: State; select: (group: number) => v
 function App() {
   const [state, setState] = useState<State>()
   const [showRuns, setShowRuns] = useState(false)
+  const [showWorkspaces, setShowWorkspaces] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [active, setActive] = useState<Destination>(0)
   const guard = useRef({ dirty: false, locked: false })
@@ -671,7 +673,10 @@ function App() {
   }).current
   function load() {
     setLoadError('')
-    request<State>('/api/state').then(data => setState({ ...data, library: data.library || [] })).catch(() => setLoadError('无法读取本机工作区，请检查共研 AI 是否已启动。'))
+    request<State>('/api/state').then(data => {
+      setWorkspaceToken(data.workspaceToken)
+      setState(data)
+    }).catch(() => setLoadError('无法读取本机工作区，请检查共研 AI 是否已启动。'))
   }
   useEffect(load, [])
   useEffect(() => {
@@ -685,6 +690,14 @@ function App() {
     flags(false, false)
     setActive(value)
   }
+  function openWorkspace(next: State) {
+    setWorkspaceToken(next.workspaceToken)
+    setState(next)
+    flags(false, false)
+    setActive(0)
+    setShowWorkspaces(false)
+    window.scrollTo(0, 0)
+  }
   if (!state) return <main className="loading">{loadError ? <><p>{loadError}</p><button className="button" onClick={load}>重试</button></> :
     <p><LoaderCircle size={18} className="spin"/>正在打开本机工作台</p>}</main>
   const setItem = (group: number, item: Group) => setState(old => old && ({ ...old, groups: old.groups.with(group, item) }))
@@ -692,16 +705,19 @@ function App() {
     <Sidebar state={state} active={active} select={select} locked={locked}/>
     <main className="main">
       <header className="topbar"><div><strong>研讨成果工作台</strong><span>主记录员</span></div>
-        <div className="top-status"><span><i className="online"/>本机工作区</span><span><i className={state.configured ? 'online' : ''}/>DeepSeek {state.configured ? '已配置' : '未配置'}</span>
+        <div className="top-status"><span className="workspace-name" title={state.workspace.path}><i className="online"/>{state.workspace.name}</span><span><i className={state.configured ? 'online' : ''}/>DeepSeek {state.configured ? '已配置' : '未配置'}</span>
+          <button className="button compact" onClick={() => setShowWorkspaces(true)}>最近记录</button>
           <button className="button compact" onClick={() => setShowRuns(true)}>运行记录</button>
         </div>
       </header>
       {active === 'summary' ? <Summary state={state} select={select}/> : active === 'library' ?
-        <Library documents={state.library} update={library => setState(old => old && ({ ...old, library }))}/> :
-        <Desk key={active} topic={topicFor(active)} group={active} item={state.groups[active]} configured={state.configured}
+        <Library key={state.workspaceToken} documents={state.library} flags={flags} update={library => setState(old => old && ({ ...old, library }))}/> :
+        <Desk key={state.workspaceToken + ':' + active} topic={topicFor(active)} group={active} item={state.groups[active]} configured={state.configured}
           documents={state.library} setItem={setItem} flags={flags} select={select}/>}
     </main>
     {showRuns && <RunRecords close={() => setShowRuns(false)} pendingEdits={guard.current.dirty || locked}/>}
+    {showWorkspaces && <WorkspaceRecords<State> workspace={state.workspace} pending={guard.current.dirty || locked}
+      close={() => setShowWorkspaces(false)} opened={openWorkspace}/>}
   </div>
 }
 

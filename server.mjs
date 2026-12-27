@@ -15,6 +15,7 @@ import { metricNames } from './src/annual-targets.ts'
 import { matrices, matrixFields } from './src/matrices.ts'
 import { createLibrary, libraryFilename, libraryUploadLimit } from './library.mjs'
 import { createRunRecords, writeProjectFile } from './run-records.mjs'
+import { openWorkspaces } from './workspaces.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 const mime = {
@@ -148,14 +149,22 @@ function sameValues(a, b) {
 
 export function makeServer({ directory = join(root, 'data'), key = '', model = 'deepseek-flash', request = fetch,
   records = createRunRecords(directory) } = {}) {
-  const store = storage(directory)
-  const library = createLibrary(join(directory, 'library'))
-  records.note('initialize', { existing: store.existing, groups: store.read().length })
+  const workspaces = openWorkspaces(directory, folder => ({
+    folder, store: storage(folder), library: createLibrary(join(folder, 'library')),
+  }))
+  const initial = workspaces.current()
+  records.note('initialize', { existing: initial.store.existing, groups: groups.length, workspace: initial.info.id })
+  const state = ({ store, library, info, token }) => ({
+    groups: store.read().map(publicGroup), configured: Boolean(key), model, library: library.list(),
+    workspace: info, workspaceToken: token,
+  })
+  let writes = 0
   const analyzing = new Set()
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
+    let writing = false
     try {
       const host = req.headers.host
       if (!/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(host || '')) throw new Problem(403, '请从本机工作台地址访问。')
@@ -163,13 +172,38 @@ export function makeServer({ directory = join(root, 'data'), key = '', model = '
           (req.headers.origin && req.headers.origin !== 'http://' + host))) throw new Problem(403, '请从本机工作台提交。')
       const url = new URL(req.url, 'http://' + host)
       const path = url.pathname
+      const active = workspaces.current()
+      const workspaceToken = req.headers['x-workspace-token'] || url.searchParams.get('workspaceToken')
+      const usesProject = /^\/api\/(?:group\/|library(?:\/|$)|pptx$|runs\/snapshot$|workspaces\/)/.test(path)
+      if (usesProject && ((workspaceToken && workspaceToken !== active.token) ||
+          (!workspaceToken && req.method !== 'GET' &&
+           (active !== initial || active.info.id !== 'default' || path.startsWith('/api/workspaces/'))))) {
+        throw new Problem(409, '当前项目已切换。请刷新页面，再操作所选项目。')
+      }
+      if (req.method === 'GET' && path === '/api/workspaces') return send(res, workspaces.list())
+      if (req.method === 'POST' && ['/api/workspaces/initialize', '/api/workspaces/restore'].includes(path)) {
+        const input = await json(req)
+        if (workspaces.current() !== active) throw new Problem(409, '当前项目已切换，请刷新页面。')
+        if (writes) throw new Problem(409, '当前项目正在保存、导入或分析，请等待操作完成。')
+        const initializing = path.endsWith('/initialize')
+        const name = input.name ?? ''
+        if (initializing && (typeof name !== 'string' || name.length > 80)) throw new Problem(400, '项目名称最多 80 字。')
+        const next = initializing ? workspaces.initialize(name.trim()) : workspaces.restore(input.id)
+        records.note(initializing ? 'workspace-create' : 'workspace-restore', { workspace: next.info.id })
+        return send(res, state(next), initializing ? 201 : 200)
+      }
+      if (usesProject && req.method !== 'GET') {
+        writes++
+        writing = true
+      }
+      const { store, library, folder: projectFolder, info } = active
       if (req.method === 'GET' && staticFiles.has(path)) {
         const [file, type] = staticFiles.get(path)
         const data = readFileSync(join(root, 'web', file))
         res.writeHead(200, { 'Content-Type': type })
         return res.end(data)
       }
-      if (req.method === 'GET' && path === '/api/state') return send(res, { groups: store.read().map(publicGroup), configured: Boolean(key), model, library: library.list() })
+      if (req.method === 'GET' && path === '/api/state') return send(res, state(active))
       if (req.method === 'GET' && path === '/api/runs') {
         const selected = url.searchParams.get('run') || records.id
         const runs = records.recentRuns()
@@ -178,7 +212,7 @@ export function makeServer({ directory = join(root, 'data'), key = '', model = '
       }
       if (req.method === 'POST' && path === '/api/runs/snapshot') {
         try {
-          return send(res, records.snapshot(store.read()), 201)
+          return send(res, records.snapshot(store.read(), info.id), 201)
         } catch {
           throw new Problem(507, '保存项目快照失败，请检查 data/runs 的权限及剩余空间。')
         }
@@ -190,7 +224,7 @@ export function makeServer({ directory = join(root, 'data'), key = '', model = '
         if (req.method === 'POST') {
           const name = libraryFilename(url.searchParams.get('file'))
           const result = await library.upload(name, await body(req, libraryUploadLimit))
-          records.note('library-upload')
+          records.note('library-upload', { workspace: info.id })
           return send(res, result, 201)
         }
       }
@@ -212,17 +246,17 @@ export function makeServer({ directory = join(root, 'data'), key = '', model = '
           const name = libraryFilename(url.searchParams.get('file'))
           const result = await library.upload(name, await body(req, libraryUploadLimit),
             { id, revision: Number(url.searchParams.get('revision')) })
-          records.note('library-replace')
+          records.note('library-replace', { workspace: info.id })
           return send(res, result)
         }
         if (req.method === 'PATCH' && !suffix) {
           const result = library.edit(id, await json(req))
-          records.note('library-edit')
+          records.note('library-edit', { workspace: info.id })
           return send(res, result)
         }
         if (req.method === 'DELETE' && !suffix) {
           library.remove(id, Number(url.searchParams.get('revision')))
-          records.note('library-delete')
+          records.note('library-delete', { workspace: info.id })
           return send(res, { removed: true })
         }
       }
@@ -255,7 +289,7 @@ export function makeServer({ directory = join(root, 'data'), key = '', model = '
         const [, groupId, id] = originalFile
         const entry = store.read()[Number(groupId)].uploads.find(item => item.id === id)
         if (!entry) throw new Problem(404, '上传原件不存在。')
-        const file = join(directory, 'uploads', entry.id)
+        const file = join(projectFolder, 'uploads', entry.id)
         if (!existsSync(file)) throw new Problem(404, '本机上传原件已缺失。')
         res.writeHead(200, { 'Content-Type': mime[entry.format], 'Content-Disposition': fileDisposition(entry.file) })
         const stream = createReadStream(file)
@@ -271,7 +305,7 @@ export function makeServer({ directory = join(root, 'data'), key = '', model = '
       const fields = canvases(topic)
       const commit = (revision, patch) => {
         const next = store.commit(group, revision, patch)
-        records.note(operation, { group, revision: next.revision })
+        records.note(operation, { group, revision: next.revision, workspace: info.id })
         return publicGroup(next)
       }
       if (operation === 'upload') {
@@ -300,7 +334,7 @@ export function makeServer({ directory = join(root, 'data'), key = '', model = '
           if (!speech.field) known.add(key)
           return [{ ...speech, id: randomUUID(), upload: entry.id }]
         })
-        const folder = join(directory, 'uploads')
+        const folder = join(projectFolder, 'uploads')
         const saved = join(folder, entry.id)
         try {
           mkdirSync(folder, { recursive: true, mode: 0o700 })
@@ -388,6 +422,8 @@ export function makeServer({ directory = join(root, 'data'), key = '', model = '
       if (!(error instanceof Problem)) console.error(error)
       if (!res.headersSent) send(res, { error: error instanceof Problem ? error.message : '本机服务处理失败，请重试。' }, error instanceof Problem ? error.status : 500)
       else res.end()
+    } finally {
+      if (writing) writes--
     }
   })
   server.once('listening', () => records.note('ready', { port: server.address().port }))

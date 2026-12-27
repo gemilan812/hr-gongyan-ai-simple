@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+*.local.env
+*.pem
+*.key
+node_modules/
+web/
+/data/
+.local/
+*.log
+*.inspect.ndjson
+/五议题分记录员填报模板.zip
+.DS_Store
